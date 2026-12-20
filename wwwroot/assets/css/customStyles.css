@@ -1,0 +1,8 @@
+.delete-user-icon {
+	cursor: pointer;
+}
+
+.delete-user-icon:focus {
+	outline: 2px solid currentColor;
+	outline-offset: 2px;
+}

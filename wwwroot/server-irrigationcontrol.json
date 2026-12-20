@@ -1,0 +1,16 @@
+{
+    "name":"irrigationcontrol",
+    "web":{
+        "host":"localhost",
+        "rules":[
+            "regex('^/api/(.*)$') -> rewrite('/api.cfm/\\${1}')"
+        ],
+        "SSL":{
+            "enable":"true",
+            "port":"8766"
+        }
+    },
+    "app":{
+        "libDirs":"../lib"
+    }
+}

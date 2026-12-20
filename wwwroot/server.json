@@ -1,0 +1,12 @@
+{
+    "openbrowser":"true",
+    "profile":"development",
+    "trayEnable":"true",
+    "web":{
+        "http":{
+            "port":"8765"
+        },
+        "webroot":"wwwroot"
+    },
+    "app": { "libDirs": "../lib" }
+}
