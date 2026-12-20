@@ -1,4 +1,4 @@
-component extends="/assets.controller" output="false" {
+component  output="false" {
 	this.name = hash( getCurrentTemplatePath() );
 
 	this.clientManagement = false;
