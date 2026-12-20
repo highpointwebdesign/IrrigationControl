@@ -41,6 +41,8 @@ class Simulator {
   std::vector<Step> queue_;
   Step active_ = {};
   bool running_ = false;
+  uint64_t runStartedAt_ = 0;
+  uint64_t zoneStartedAt_ = 0;
   uint64_t endsAt_ = 0;
   std::string source_;
   std::string label_;

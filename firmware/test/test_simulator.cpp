@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string>
 
+#include "configuration.h"
 #include "indicator.h"
 #include "simulator.h"
 
@@ -11,6 +12,41 @@ static void parse(JsonDocument& json, const char* text) {
 }
 
 int main() {
+  DynamicJsonDocument configuration(4096);
+  parse(configuration, R"({
+    "version":9,"timezone":"CST6","zone_count":2,
+    "zones":[
+      {"id":1,"relay_channel":1,"enabled":true,"max_minutes":40},
+      {"id":2,"relay_channel":2,"enabled":false,"max_minutes":40},
+      {"id":3,"relay_channel":3,"enabled":true,"max_minutes":40}
+    ],
+    "schedules":[
+      {"id":1,"name":"Morning","enabled":true,"start":"06:00","days":[1],
+       "steps":[{"zone":3,"minutes":10},{"zone":1,"minutes":5},{"zone":2,"minutes":10}]},
+      {"id":2,"name":"Disabled","enabled":false,"start":"07:00","days":[1],
+       "steps":[{"zone":1,"minutes":5}]},
+      {"id":3,"name":"Unavailable","enabled":true,"start":"08:00","days":[1],
+       "steps":[{"zone":2,"minutes":5}]}
+    ]
+  })");
+  DynamicJsonDocument converted(4096);
+  makeDeviceSchedule(configuration.as<JsonVariantConst>(), converted);
+  assert(converted["zones"].size() == 2);
+  assert(converted["schedules"].size() == 1);
+  assert(converted["schedules"][0]["steps"].size() == 1);
+  assert(converted["schedules"][0]["steps"][0]["zone"] == 1);
+  Simulator imported;
+  std::string importError;
+  assert(imported.setSchedule(converted.as<JsonVariantConst>(), importError));
+  tm importTime = {};
+  importTime.tm_wday = 1;
+  importTime.tm_hour = 6;
+  imported.tick(1000, &importTime);
+  DynamicJsonDocument importStatus(1024);
+  imported.status(importStatus.to<JsonObject>(), 1000);
+  assert(importStatus["active"]["zone"] == 1);
+  assert(configuration["schedules"][0]["steps"].size() == 3);
+
   Indicator indicator;
   assert(indicator.high(true, 0));
   indicator.commandReceived(10);
@@ -64,12 +100,17 @@ int main() {
   device.status(status.to<JsonObject>(), 1000);
   assert(status["version"] == 4 && status["mock"] == true);
   assert(status["active"]["zone"] == 1 && status["active"]["seconds_left"] == 60);
+  assert(status["active"]["zone_elapsed_s"] == 0 && status["active"]["run_elapsed_s"] == 0);
   assert(status["queue"].size() == 1);
   request["steps"][0]["minutes"] = 41;
   assert(!device.run(request.as<JsonVariantConst>(), 2000, error));
   status.clear();
+  device.status(status.to<JsonObject>(), 31000);
+  assert(status["active"]["zone_elapsed_s"] == 30 && status["active"]["run_elapsed_s"] == 30);
+  status.clear();
   device.status(status.to<JsonObject>(), 61000);
   assert(status["active"]["zone"] == 2 && status["active"]["seconds_left"] == 120);
+  assert(status["active"]["zone_elapsed_s"] == 0 && status["active"]["run_elapsed_s"] == 60);
   device.skip(62000);
   status.clear();
   device.status(status.to<JsonObject>(), 62000);
@@ -110,10 +151,12 @@ int main() {
   assert(status["active"]["source"] == "schedule");
   assert(status["active"]["label"] == "Morning" && status["active"]["schedule_id"] == 1);
   assert(status["active"]["zone"] == 1 && status["queue"][0]["zone"] == 2);
+  assert(status["active"]["zone_elapsed_s"] == 0 && status["active"]["run_elapsed_s"] == 0);
   device.tick(320000, &monday);
   status.clear();
   device.status(status.to<JsonObject>(), 320000);
   assert(status["active"]["zone"] == 2);
+  assert(status["active"]["zone_elapsed_s"] == 0 && status["active"]["run_elapsed_s"] == 120);
   device.stop();
   assert(device.setSchedule(schedule.as<JsonVariantConst>(), error));
   device.tick(321000, &monday);
@@ -151,4 +194,18 @@ int main() {
   status.clear();
   disabled.status(status.to<JsonObject>(), 600001);
   assert(status["active"]["zone"] == 1);
+
+  Simulator skipped;
+  assert(skipped.setSchedule(schedule.as<JsonVariantConst>(), error));
+  parse(request, R"({"source":"manual","steps":[{"zone":1,"minutes":1},{"zone":2,"minutes":1}]})");
+  assert(skipped.run(request.as<JsonVariantConst>(), 1000, error));
+  skipped.skip(11000);
+  status.clear();
+  skipped.status(status.to<JsonObject>(), 16000);
+  assert(status["active"]["zone"] == 2);
+  assert(status["active"]["zone_elapsed_s"] == 5 && status["active"]["run_elapsed_s"] == 15);
+  assert(skipped.run(request.as<JsonVariantConst>(), 17000, error));
+  status.clear();
+  skipped.status(status.to<JsonObject>(), 19000);
+  assert(status["active"]["zone_elapsed_s"] == 2 && status["active"]["run_elapsed_s"] == 2);
 }

@@ -8,5 +8,8 @@
         },
         "webroot":"wwwroot"
     },
-    "app": { "libDirs": "../lib" }
+    "app":{
+        "libDirs":"../lib",
+        "cfengine":"none"
+    }
 }

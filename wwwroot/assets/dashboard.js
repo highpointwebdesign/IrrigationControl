@@ -8,18 +8,16 @@ const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 let visibleZoneCount = 0;
 let activeZoneId = null;
 let zoneEndsAt = 0;
+let zoneStartedAt = null;
+let runStartedAt = null;
 let runQueue = [];
 let activeProgram = "";
 let activeSource = "";
 let activeScheduleId = null;
 let apiOnline = null;
 let deviceOnline = false;
-let isMockDevice = false;
-let deviceVersion = null;
-let syncStatus = null;
 let polling = false;
 let statusGeneration = 0;
-let savedDeviceAddress = null;
 let configurationLoaded = false;
 let configurationErrorReported = false;
 let defaultScheduleStart = null;
@@ -116,18 +114,15 @@ function loadPollingAlertPreference() {
     renderPollingAlertSettings();
 }
 
-function showPollingAlert(kind, error) {
+function showPollingAlert(error) {
     if (pollingAlertsDismissed || pollingAlertPending) return;
     pollingAlertPending = true;
-    const apiFailure = kind === "api-offline";
     showAlert({
-        title: apiFailure ? "API offline" : "Device offline",
-        text: apiFailure
-            ? `The Lucee API is unavailable. Device status is unknown.${error?.message ? ` ${error.message}` : ""}`
-            : `${error ? `The Lucee API could not obtain a valid device status. ${error.message} ` : "The Lucee API cannot reach the ESP32. "}The device may still run its previously saved schedule.`,
+        title: "Controller offline",
+        text: `This page cannot reach the irrigation controller.${error?.message ? ` ${error.message}` : ""} The controller may still run its previously saved schedule.`,
         icon: "warning",
         confirmButtonText: "Dismiss",
-    }, () => !pollingAlertsDismissed && (apiFailure ? apiOnline === false : apiOnline === true && !deviceOnline))
+    }, () => !pollingAlertsDismissed && apiOnline === false)
         .then((result) => {
             pollingAlertPending = false;
             if (!result.isConfirmed && !result.isDismissed) return;
@@ -139,24 +134,6 @@ function showPollingAlert(kind, error) {
             }
             renderPollingAlertSettings();
         });
-}
-
-async function api(path, method = "GET", body) {
-    const options = { method };
-    if (body !== undefined) {
-        options.headers = { "Content-Type": "application/json" };
-        options.body = JSON.stringify(body);
-    }
-    const response = await fetch(`/api/${path}`, options);
-    const data = await response.json();
-    if (!response.ok) {
-        const message = data.errors ? Object.values(data.errors).join(" ") : data.error || data.lastError || `HTTP ${response.status}`;
-        const error = new Error(message);
-        error.status = response.status;
-        error.path = path;
-        throw error;
-    }
-    return data;
 }
 
 async function loadConfiguration() {
@@ -182,17 +159,9 @@ async function loadConfiguration() {
 
 function updateConnection() {
     const indicator = document.querySelector(".connection");
-    const inSync = deviceOnline && syncStatus?.inSync && deviceVersion === syncStatus.schedule_version;
-    const state = apiOnline === null ? "checking" : !apiOnline ? "api-offline" : !deviceOnline ? "offline" : inSync ? "synced" : "pending";
-    const labels = { checking: "Checking connection", "api-offline": "API offline", offline: "Device offline",
-        synced: "Connected - in sync", pending: "Connected - sync pending" };
-    if (isMockDevice) {
-        labels.offline = "MOCK device offline";
-        labels.synced = "MOCK device - in sync";
-        labels.pending = "MOCK device - sync pending";
-    }
+    const state = apiOnline === null ? "checking" : !apiOnline ? "offline" : "connected";
+    const labels = { checking: "Checking connection", offline: "Controller offline", connected: "Connected" };
     indicator.dataset.state = state;
-    indicator.dataset.mock = isMockDevice ? "true" : "false";
     indicator.lastChild.textContent = ` ${labels[state]}`;
 }
 
@@ -203,21 +172,21 @@ async function pollStatus() {
     const previousApiOnline = apiOnline;
     const previousDeviceOnline = deviceOnline;
     try {
-        const [status, sync] = await Promise.all([api("status"), api("sync-status")]);
+        const status = await api("status");
         if (generation !== statusGeneration) return;
         const previousActive = activeZoneId;
         const previousOnline = deviceOnline;
         apiOnline = true;
-        deviceOnline = status.online === true;
-        if (deviceOnline) isMockDevice = status.mock === true;
-        deviceVersion = deviceOnline ? status.version : null;
-        activeZoneId = deviceOnline ? status.active?.zone ?? null : null;
-        activeProgram = deviceOnline ? status.active?.label ?? "" : "";
-        activeSource = deviceOnline ? status.active?.source ?? "" : "";
-        activeScheduleId = deviceOnline && Number.isInteger(status.active?.schedule_id) ? status.active.schedule_id : null;
-        runQueue = deviceOnline ? status.queue.map((step) => step.zone) : [];
-        zoneEndsAt = activeZoneId === null ? 0 : Date.now() + status.active.seconds_left * 1000;
-        syncStatus = sync;
+        deviceOnline = true;
+        activeZoneId = status.active?.zone ?? null;
+        activeProgram = status.active?.label ?? "";
+        activeSource = status.active?.source ?? "";
+        activeScheduleId = Number.isInteger(status.active?.schedule_id) ? status.active.schedule_id : null;
+        runQueue = Array.isArray(status.queue) ? status.queue.map((step) => step.zone) : [];
+        const now = Date.now();
+        zoneEndsAt = activeZoneId === null ? 0 : now + (status.active?.seconds_left ?? 0) * 1000;
+        zoneStartedAt = typeof status.active?.zone_elapsed_s === "number" ? now - status.active.zone_elapsed_s * 1000 : null;
+        runStartedAt = typeof status.active?.run_elapsed_s === "number" ? now - status.active.run_elapsed_s * 1000 : null;
         if (!configurationLoaded) {
             try {
                 await loadConfiguration();
@@ -233,34 +202,24 @@ async function pollStatus() {
         if (previousOnline !== deviceOnline) renderSchedules();
         updateRunningSchedule();
         updateStatus();
-        if (!deviceOnline) showPollingAlert("offline");
     } catch (error) {
-        const deviceFailure = error.path === "status" && error.status === 502;
-        apiOnline = deviceFailure;
+        apiOnline = false;
         deviceOnline = false;
-        deviceVersion = null;
         activeZoneId = null;
         activeSource = "";
         activeScheduleId = null;
         runQueue = [];
+        zoneStartedAt = null;
+        runStartedAt = null;
         updateConnection();
         renderZones();
         renderSchedules();
         updateStatus();
         if (previousApiOnline !== apiOnline || previousDeviceOnline) console.error("Unable to refresh controller status.", error);
-        showPollingAlert(deviceFailure ? "offline" : "api-offline", error);
+        showPollingAlert(error);
     } finally {
         polling = false;
         if (generation !== statusGeneration) pollStatus();
-    }
-}
-
-function reportSync(result) {
-    if (result?.sync) syncStatus = result.sync;
-    updateConnection();
-    if (result?.sync?.ok === false) {
-        const text = `Saved locally; device sync failed: ${result.sync.lastError}`;
-        showAlert({ title: "Device sync failed", text, icon: "warning" });
     }
 }
 
@@ -298,16 +257,20 @@ function formatTimer(seconds) {
 
 function updateStatus() {
     const running = activeZoneId !== null;
-    byId("active-zone").textContent = running ? activeZoneId : "--";
+    const activeZone = zones.find((zone) => zone.id === activeZoneId);
+    byId("active-zone").textContent = running ? activeZone?.name ?? `Zone ${activeZoneId}` : "--";
     byId("active-status").textContent = !deviceOnline ? "offline" : running ? "running" : "idle";
     byId("active-program").textContent = running ? activeProgram : deviceOnline ? "No active program" : "Device status unavailable";
     byId("skip-zone").disabled = !running;
-    byId("zone-running-time").textContent = "--";
+    const now = Date.now();
+    byId("zone-running-time").textContent = running && zoneStartedAt !== null
+        ? formatTimer(Math.max(0, Math.floor((now - zoneStartedAt) / 1000))) : "--";
     const nextZone = zones.find((zone) => zone.id === runQueue[0]);
     byId("next-zone").textContent = nextZone ? `Zone ${nextZone.id}` : "--";
     byId("next-zone-name").textContent = nextZone ? nextZone.name : !deviceOnline ? "Device status unavailable" : running ? "Last zone in this run" : "No zones queued";
     byId("active-count").textContent = `${running ? 1 : 0} active`;
-    byId("running-time").textContent = "--";
+    byId("running-time").textContent = running && runStartedAt !== null
+        ? formatTimer(Math.max(0, Math.floor((now - runStartedAt) / 1000))) : "--";
     document.querySelectorAll("[data-remaining]").forEach((element) => {
         element.textContent = formatTimer(Math.max(0, Math.ceil((zoneEndsAt - Date.now()) / 1000)));
     });
@@ -323,6 +286,28 @@ async function command(path, body, message) {
     }
 }
 
+function durationStepper(zone, id, duration, enabled, manual = false) {
+    return `<label class="duration-label" for="${id}">Duration (min)</label>
+        <fieldset class="duration-stepper" ${enabled ? "" : "disabled"}>
+            <button type="button" class="icon-button" data-duration-step="-1" aria-label="Decrease zone ${zone.id} duration">${icon("minus")}</button>
+            <input id="${id}" type="number" inputmode="numeric" min="1" max="${zone.max_minutes}" step="1" value="${duration}" ${manual ? `data-duration="${zone.id}"` : ""} required>
+            <button type="button" class="icon-button" data-duration-step="1" aria-label="Increase zone ${zone.id} duration">${icon("plus")}</button>
+        </fieldset>`;
+}
+
+document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-duration-step]");
+    if (!button) return;
+    const input = button.closest(".duration-stepper").querySelector("input");
+    const previous = input.value;
+    if (button.dataset.durationStep === "1") input.stepUp();
+    else input.stepDown();
+    if (input.value !== previous) {
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+});
+
 function renderZones() {
     byId("zone-grid").innerHTML = visibleZones().map((zone) => {
         const active = zone.id === activeZoneId;
@@ -334,11 +319,9 @@ function renderZones() {
                 <button class="icon-button" data-zone-settings="${zone.id}" aria-label="Settings for ${escapeHtml(zone.name)}">${icon("settings")}</button>
             </div>
             <div class="zone-state"><span>${!zone.inService ? "Out of service" : active ? "Running" : "Idle"}</span>${active ? "<span data-remaining></span>" : ""}</div>
-            <label class="duration-label" for="duration-${zone.id}">Duration <output id="duration-output-${zone.id}">${zone.duration} min</output></label>
-            <input id="duration-${zone.id}" type="range" min="1" max="${zone.max_minutes}" value="${zone.duration}" data-duration="${zone.id}" ${!zone.inService ? "disabled" : ""}>
+            ${durationStepper(zone, `duration-${zone.id}`, zone.duration, zone.inService, true)}
             <div class="zone-buttons">
                 <button class="button ${active ? "danger" : "primary"}" data-toggle-zone="${zone.id}" aria-label="${active ? "Stop" : "Start"} ${escapeHtml(zone.name)}" ${disabled || !deviceOnline ? "disabled" : ""}>${active ? "Stop" : "Start"}</button>
-                <button class="button secondary" data-schedule-zone="${zone.id}" ${!zone.inService ? "disabled" : ""}>Schedule</button>
             </div>
         </article>`;
     }).join("");
@@ -354,7 +337,11 @@ function renderSchedules() {
         const available = schedule.zoneOrder.some((id) => id <= visibleZoneCount && zones.find((zone) => zone.id === id)?.inService);
         return `<article class="schedule-row" data-schedule-id="${schedule.id}">
             <span class="stat-icon blue">${icon("calendar")}</span>
-            <div class="schedule-info"><h3>${name}</h3><div class="schedule-details">
+            <div class="schedule-heading">
+                <h3>${name}</h3>
+                <input type="checkbox" class="switch" data-enable-schedule="${schedule.id}" aria-label="Enable ${name}" ${schedule.enabled ? "checked" : ""}>
+            </div>
+            <div class="schedule-info"><div class="schedule-details">
                 <span>${icon("clock")} ${escapeHtml(schedule.time)}</span><span>${icon("calendar")} ${days}</span>
                 <span>${duration}m &middot; ${Object.keys(schedule.durations).length} zones</span>
             </div><p class="schedule-zone-order">Run order: ${schedule.zoneOrder.map((id) => `Zone ${id}`).join(" &rarr; ")}</p>
@@ -364,7 +351,6 @@ function renderSchedules() {
                 <button class="icon-button" data-edit-schedule="${schedule.id}" aria-label="Edit ${name}" title="Edit schedule">${icon("edit")}</button>
                 <button class="icon-button" data-duplicate-schedule="${schedule.id}" aria-label="Duplicate ${name}" title="Duplicate schedule">${icon("copy")}</button>
                 <button class="icon-button" data-delete-schedule="${schedule.id}" aria-label="Delete ${name}" title="Delete schedule">${icon("trash")}</button>
-                <input type="checkbox" class="switch" data-enable-schedule="${schedule.id}" aria-label="Enable ${name}" ${schedule.enabled ? "checked" : ""}>
             </div>
         </article>`;
     }).join("") : '<p class="empty-state">No schedules yet. Add one to plan your watering.</p>';
@@ -422,7 +408,6 @@ byId("skip-zone").addEventListener("click", () => command("skip", undefined, "Sk
 
 byId("zone-grid").addEventListener("click", async (event) => {
     const toggle = event.target.closest("[data-toggle-zone]");
-    const schedule = event.target.closest("[data-schedule-zone]");
     const settings = event.target.closest("[data-zone-settings]");
     if (toggle) {
         const zone = zones.find((entry) => entry.id === Number(toggle.dataset.toggleZone));
@@ -431,32 +416,33 @@ byId("zone-grid").addEventListener("click", async (event) => {
             await command("run", { source: "manual", steps: [{ zone: zone.id, minutes: zone.duration }] }, `${zone.name} run sent to the device.`);
         }
     }
-    if (schedule) openScheduleEditor(null, Number(schedule.dataset.scheduleZone));
     if (settings) {
         openSettings();
         byId(`zone-name-${settings.dataset.zoneSettings}`).focus();
     }
 });
-byId("zone-grid").addEventListener("input", (event) => {
-    if (!event.target.matches("[data-duration]")) return;
-    const zone = zones.find((entry) => entry.id === Number(event.target.dataset.duration));
-    byId(`duration-output-${zone.id}`).textContent = `${event.target.value} min`;
-});
 byId("zone-grid").addEventListener("change", async (event) => {
     if (!event.target.matches("[data-duration]")) return;
     const zone = zones.find((entry) => entry.id === Number(event.target.dataset.duration));
+    if (!event.target.validity.valid || event.target.value === "") {
+        event.target.reportValidity();
+        event.target.value = zone.duration;
+        return;
+    }
+    const stepper = event.target.closest(".duration-stepper");
+    stepper.disabled = true;
     try {
-        const result = await api(`zones/${zone.id}`, "PUT", zoneBody(zone, { default_minutes: Number(event.target.value) }));
+        await api(`zones/${zone.id}`, "PUT", zoneBody(zone, { default_minutes: Number(event.target.value) }));
         zone.duration = Number(event.target.value);
-        reportSync(result);
     } catch (error) {
         event.target.value = zone.duration;
-        byId(`duration-output-${zone.id}`).textContent = `${zone.duration} min`;
         reportError("Could not save manual duration.", error);
+    } finally {
+        stepper.disabled = false;
     }
 });
 
-function openScheduleEditor(schedule = null, preselectedZoneId = null) {
+function openScheduleEditor(schedule = null) {
     if (!schedule && defaultScheduleStart === null) {
         reportError("Could not open a new schedule.", new Error("Schedule settings have not loaded."));
         return;
@@ -470,7 +456,7 @@ function openScheduleEditor(schedule = null, preselectedZoneId = null) {
         `<label class="day-choice"><input type="checkbox" name="day" value="${index}" ${schedule?.days.includes(index) ? "checked" : ""}>${day}</label>`
     ).join("");
     byId("schedule-zone-picker").innerHTML = visibleZones().map((zone) => {
-        const selected = schedule ? Object.hasOwn(schedule.durations, zone.id) : zone.inService && zone.id === preselectedZoneId;
+        const selected = schedule ? Object.hasOwn(schedule.durations, zone.id) : false;
         const duration = schedule?.durations[zone.id] ?? zone.duration;
         return `<div class="zone-card ${selected ? "selected" : ""} ${!zone.inService ? "out-of-service" : ""}">
             <div class="zone-card-heading">
@@ -479,12 +465,11 @@ function openScheduleEditor(schedule = null, preselectedZoneId = null) {
                 <input type="checkbox" class="switch" name="zone" value="${zone.id}" ${selected ? "checked" : ""} ${!zone.inService && !selected ? "disabled" : ""} aria-label="Include zone ${zone.id}: ${escapeHtml(zone.name)}">
             </div>
             <div class="zone-state">${zone.inService ? "Available" : "Out of service"}</div>
-            <label class="duration-label" for="schedule-duration-${zone.id}">Duration <output id="schedule-duration-output-${zone.id}" for="schedule-duration-${zone.id}">${duration} min</output></label>
-            <input id="schedule-duration-${zone.id}" type="range" min="1" max="${zone.max_minutes}" step="1" value="${duration}" ${selected && zone.inService ? "" : "disabled"}>
+            ${durationStepper(zone, `schedule-duration-${zone.id}`, duration, selected && zone.inService)}
         </div>`;
     }).join("");
     // Keep stored hidden/out-of-service zones unless explicitly removed by the user.
-    scheduleZoneOrder = schedule ? [...schedule.zoneOrder] : preselectedZoneId ? [preselectedZoneId] : [];
+    scheduleZoneOrder = schedule ? [...schedule.zoneOrder] : [];
     renderScheduleOrder();
     updateScheduleSummary();
     byId("schedule-dialog").showModal();
@@ -566,7 +551,7 @@ byId("schedule-zone-picker").addEventListener("change", (event) => {
     if (event.target.name === "zone") {
         const id = Number(event.target.value);
         const durationInput = byId(`schedule-duration-${id}`);
-        durationInput.disabled = !event.target.checked || !zones[id - 1].inService;
+        durationInput.closest(".duration-stepper").disabled = !event.target.checked || !zones[id - 1].inService;
         event.target.closest(".zone-card").classList.toggle("selected", event.target.checked);
         event.target.disabled = !zones[id - 1].inService && !event.target.checked;
         scheduleZoneOrder = scheduleZoneOrder.filter((zoneId) => zoneId !== id);
@@ -576,9 +561,6 @@ byId("schedule-zone-picker").addEventListener("change", (event) => {
     updateScheduleSummary();
 });
 byId("schedule-zone-picker").addEventListener("input", (event) => {
-    if (event.target.type === "range") {
-        byId(event.target.id.replace("schedule-duration-", "schedule-duration-output-")).textContent = `${event.target.value} min`;
-    }
     updateScheduleSummary();
 });
 byId("schedule-form").addEventListener("submit", async (event) => {
@@ -604,11 +586,10 @@ byId("schedule-form").addEventListener("submit", async (event) => {
     const submit = byId("schedule-form").querySelector('[type="submit"]');
     submit.disabled = true;
     try {
-        const result = await api(previous ? `schedules/${previous.id}` : "schedules", previous ? "PUT" : "POST", schedule);
+        await api(previous ? `schedules/${previous.id}` : "schedules", previous ? "PUT" : "POST", schedule);
         await loadConfiguration();
-        reportSync(result);
         byId("schedule-dialog").close();
-        if (result.sync?.ok !== false) announce(`${schedule.name} saved.`);
+        announce(`${schedule.name} saved.`);
     } catch (error) {
         if (error.status === 422) byId("schedule-error").textContent = error.message;
         else reportError("Could not save schedule.", error);
@@ -653,9 +634,8 @@ byId("schedule-list").addEventListener("click", async (event) => {
         try {
             const result = await api("schedules", "POST", copy);
             await loadConfiguration();
-            reportSync(result);
             byId("schedule-list").querySelector(`[data-edit-schedule="${result.schedule.id}"]`)?.focus();
-            if (result.sync?.ok !== false) announce(`${copy.name} created and disabled.`);
+            announce(`${copy.name} created and disabled.`);
         } catch (error) {
             reportError("Could not duplicate schedule.", error);
         } finally {
@@ -677,11 +657,10 @@ byId("schedule-list").addEventListener("click", async (event) => {
                 cancelButtonText: "Cancel", confirmButtonColor: "#b73843", focusCancel: true,
             });
             if (!confirmation.isConfirmed) return;
-            const result = await api(`schedules/${id}`, "DELETE");
+            await api(`schedules/${id}`, "DELETE");
             await loadConfiguration();
-            reportSync(result);
             byId("new-schedule").focus();
-            if (result.sync?.ok !== false) announce("Schedule deleted.");
+            announce("Schedule deleted.");
         } catch (error) {
             reportError("Could not delete schedule.", error);
         } finally {
@@ -695,10 +674,9 @@ byId("schedule-list").addEventListener("change", async (event) => {
     const enabled = event.target.checked;
     event.target.disabled = true;
     try {
-        const result = await api(`schedules/${schedule.id}/enable`, "POST", { enabled });
+        await api(`schedules/${schedule.id}/enable`, "POST", { enabled });
         schedule.enabled = enabled;
-        reportSync(result);
-        if (result.sync?.ok !== false) announce(`${schedule.name} ${enabled ? "enabled" : "disabled"}.`);
+        announce(`${schedule.name} ${enabled ? "enabled" : "disabled"}.`);
     } catch (error) {
         event.target.checked = schedule.enabled;
         reportError("Could not change schedule.", error);
@@ -719,7 +697,7 @@ function renderSettingsZones() {
     byId("settings-zone-list").innerHTML = visibleZones().map((zone) =>
         `<div class="settings-row">
             <label for="zone-name-${zone.id}">Zone ${zone.id}</label>
-            <input id="zone-name-${zone.id}" data-zone-name="${zone.id}" placeholder="${escapeHtml(zone.name)}" maxlength="60" aria-label="Zone ${zone.id} name">
+            <input id="zone-name-${zone.id}" data-zone-name="${zone.id}" placeholder="${escapeHtml(zone.name)}" maxlength="20" aria-label="Zone ${zone.id} name">
             <button class="service-button" data-zone-service="${zone.id}" aria-pressed="${zone.inService}" aria-label="Zone ${zone.id} in service">${zone.inService ? "In service" : "Out of service"}</button>
         </div>`
     ).join("");
@@ -772,27 +750,12 @@ async function loadSchedulePreferences() {
     }
 }
 
-async function openSettings() {
+function openSettings() {
     renderSettings();
-    const input = byId("device-address");
-    const save = byId("save-device-address");
-    const sync = byId("sync-device");
-    savedDeviceAddress = null;
-    input.value = "";
-    input.disabled = save.disabled = sync.disabled = true;
-    byId("device-address-error").textContent = "";
     byId("settings-dialog").showModal();
     loadDefaultMinutes();
     loadMaximumMinutes();
     loadSchedulePreferences();
-    try {
-        const result = await api("settings/device-url");
-        savedDeviceAddress = result.device_url;
-        input.value = savedDeviceAddress;
-        input.disabled = save.disabled = sync.disabled = false;
-    } catch (error) {
-        reportError("Could not load controller address.", error);
-    }
 }
 
 byId("open-settings").addEventListener("click", openSettings);
@@ -809,8 +772,7 @@ byId("schedule-preferences-form").addEventListener("submit", async (event) => {
             timezone: timezone.value, default_schedule_start: start.value,
         });
         defaultScheduleStart = result.default_schedule_start;
-        reportSync(result);
-        if (result.sync?.ok !== false) announce("Schedule settings saved.");
+        announce("Schedule settings saved.");
         await pollStatus();
     } catch (error) {
         if (error.status === 422) errorField.textContent = error.message;
@@ -835,11 +797,10 @@ byId("maximum-minutes-form").addEventListener("submit", async (event) => {
         } catch (error) {
             reportError("Maximum saved, but the dashboard could not refresh.", error);
         }
-        reportSync(result);
         if (result.adjusted_schedules) {
             showAlert({ title: "Scheduled durations shortened",
                 text: `${result.adjusted_schedules} schedule(s) contained durations above the new maximum.`, icon: "warning" });
-        } else if (result.sync?.ok !== false) {
+        } else {
             announce("Maximum duration applied to all zones.");
         }
         await pollStatus();
@@ -877,82 +838,16 @@ byId("default-minutes-form").addEventListener("submit", async (event) => {
         input.disabled = save.disabled = false;
     }
 });
-byId("device-address-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const input = byId("device-address");
-    const save = byId("save-device-address");
-    const sync = byId("sync-device");
-    const errorField = byId("device-address-error");
-    errorField.textContent = "";
-    input.disabled = save.disabled = sync.disabled = true;
-    try {
-        const result = await api("settings/device-url", "PUT", { device_url: input.value });
-        savedDeviceAddress = result.device_url;
-        input.value = savedDeviceAddress;
-        if (result.changed) {
-            statusGeneration++;
-            syncStatus = result.sync;
-            apiOnline = null;
-            deviceOnline = false;
-            isMockDevice = false;
-            deviceVersion = null;
-            activeZoneId = null;
-            activeProgram = "";
-            activeSource = "";
-            activeScheduleId = null;
-            runQueue = [];
-            zoneEndsAt = 0;
-            updateConnection();
-            renderZones();
-            renderSchedules();
-            updateStatus();
-            announce("Controller address saved. Sync the schedule when ready.");
-            await pollStatus();
-        } else {
-            announce("Controller address unchanged.");
-        }
-    } catch (error) {
-        if (error.status === 422) errorField.textContent = error.message;
-        else reportError("Could not save controller address.", error);
-    } finally {
-        input.disabled = save.disabled = sync.disabled = false;
-    }
-});
-byId("sync-device").addEventListener("click", async () => {
-    const input = byId("device-address");
-    const button = byId("sync-device");
-    if (input.value.trim() !== savedDeviceAddress) {
-        byId("device-address-error").textContent = "Save the address before syncing.";
-        return;
-    }
-    const confirmation = await showAlert({
-        title: "Sync schedule?",
-        text: "This replaces the schedule stored on the controller at the saved address.",
-        icon: "question", showCancelButton: true, confirmButtonText: "Sync schedule",
-    });
-    if (!confirmation.isConfirmed) return;
-    input.disabled = byId("save-device-address").disabled = button.disabled = true;
-    try {
-        syncStatus = await api("sync", "POST");
-        announce("Schedule synced to the controller.");
-    } catch (error) {
-        reportError("Could not sync the schedule to the controller.", error);
-    } finally {
-        input.disabled = byId("save-device-address").disabled = button.disabled = false;
-        await pollStatus();
-    }
-});
 async function changeZoneCount(count) {
     if (savingSettings || count === visibleZoneCount) return;
     savingSettings = true;
     renderSettings();
     try {
         const warning = count < visibleZoneCount ? await stopAffectedZones((id) => id != null && id > count) : "";
-        const result = await api("settings/zone-count", "PUT", { zone_count: count });
+        await api("settings/zone-count", "PUT", { zone_count: count });
         await loadConfiguration();
-        reportSync(result);
         showSafetyWarning(warning);
-        if (!warning && result.sync?.ok !== false) announce("Zone count saved.");
+        if (!warning) announce("Zone count saved.");
         await pollStatus();
     } catch (error) {
         reportError("Could not save zone count.", error);
@@ -978,12 +873,11 @@ byId("settings-zone-list").addEventListener("change", async (event) => {
         return;
     }
     try {
-        const result = await api(`zones/${zone.id}`, "PUT", zoneBody(zone, { name }));
+        await api(`zones/${zone.id}`, "PUT", zoneBody(zone, { name }));
         zone.name = name;
         event.target.value = "";
         event.target.placeholder = name;
         renderZones();
-        reportSync(result);
     } catch (error) {
         reportError("Could not save zone name.", error);
     }
@@ -997,11 +891,10 @@ byId("settings-zone-list").addEventListener("click", async (event) => {
     button.disabled = true;
     try {
         const warning = !enabled ? await stopAffectedZones((id) => id === zone.id) : "";
-        const result = await api(`zones/${zone.id}`, "PUT", zoneBody(zone, { enabled }));
+        await api(`zones/${zone.id}`, "PUT", zoneBody(zone, { enabled }));
         await loadConfiguration();
-        reportSync(result);
         showSafetyWarning(warning);
-        if (!warning && result.sync?.ok !== false) announce(`${zone.name} ${enabled ? "in service" : "out of service"}.`);
+        if (!warning) announce(`${zone.name} ${enabled ? "in service" : "out of service"}.`);
         await pollStatus();
     } catch (error) {
         reportError("Could not change zone service status.", error);

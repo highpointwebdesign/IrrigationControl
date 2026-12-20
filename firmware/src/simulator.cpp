@@ -175,6 +175,7 @@ bool Simulator::run(JsonVariantConst document, uint64_t now, std::string& error)
   source_ = source;
   scheduleId_ = body.containsKey("schedule_id") ? body["schedule_id"].as<int>() : 0;
   queue_ = steps;
+  runStartedAt_ = now;
   startNext(now);
   return true;
 }
@@ -186,6 +187,7 @@ void Simulator::startNext(uint64_t now) {
   }
   active_ = queue_.front();
   queue_.erase(queue_.begin());
+  zoneStartedAt_ = now;
   endsAt_ = now + static_cast<uint64_t>(active_.minutes) * 60000;
   running_ = true;
 }
@@ -204,6 +206,7 @@ void Simulator::tick(uint64_t now, const tm* localTime) {
     label_ = schedule.name;
     scheduleId_ = schedule.id;
     queue_ = schedule.steps;
+    runStartedAt_ = now;
     startNext(now);
   }
 }
@@ -225,6 +228,8 @@ void Simulator::status(JsonObject output, uint64_t now) {
     JsonObject active = output.createNestedObject("active");
     active["zone"] = active_.zone;
     active["seconds_left"] = (endsAt_ - now + 999) / 1000;
+    active["zone_elapsed_s"] = (now - zoneStartedAt_) / 1000;
+    active["run_elapsed_s"] = (now - runStartedAt_) / 1000;
     active["source"] = source_;
     active["label"] = source_ == "schedule" ? label_ :
                       source_ == "manual" ? "Manual" : "Run All";

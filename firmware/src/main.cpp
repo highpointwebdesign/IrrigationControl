@@ -1,12 +1,13 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <Preferences.h>
+#include <LittleFS.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <esp_system.h>
 #include <time.h>
 
+#include "configuration.h"
 #include "indicator.h"
 #include "simulator.h"
 
@@ -19,11 +20,13 @@ constexpr uint8_t indicatorPin = 2;
 
 WebServer server(80);
 WiFiManager wifiManager;
-Preferences preferences;
+fs::LittleFSFS configFilesystem;
 Simulator simulator;
 Indicator indicator;
 String savedSchedule;
+String savedConfig;
 bool storageReady = false;
+bool websiteReady = false;
 bool apiRunning = false;
 bool portalActive = false;
 bool buttonHandled = false;
@@ -67,42 +70,56 @@ bool readBody(DynamicJsonDocument& json) {
   return true;
 }
 
-void setTimezone(JsonVariantConst document) {
-  configTzTime(document["tz"].as<const char*>(), "pool.ntp.org", "time.nist.gov");
+bool applyConfiguration(JsonVariantConst config, Simulator& candidate, String& schedule) {
+  DynamicJsonDocument device(jsonCapacity);
+  makeDeviceSchedule(config, device);
+  std::string error;
+  if (!candidate.setSchedule(device.as<JsonVariantConst>(), error)) {
+    Serial.printf("ERROR: Configuration rejected: %s\n", error.c_str());
+    return false;
+  }
+  serializeJson(device, schedule);
+  return true;
 }
 
-void putSchedule() {
+void putConfiguration() {
   indicator.commandReceived(millis());
-  digitalWrite(indicatorPin, LOW);
   DynamicJsonDocument json(jsonCapacity);
   if (!readBody(json)) return;
-  std::string error;
   Simulator candidate = simulator;
-  if (!candidate.setSchedule(json.as<JsonVariantConst>(), error)) {
-    errorResponse(400, error.c_str());
+  String schedule;
+  if (!applyConfiguration(json.as<JsonVariantConst>(), candidate, schedule)) {
+    errorResponse(400, "Configuration could not be applied.");
     return;
   }
   if (!storageReady) {
-    errorResponse(500, "Schedule storage is unavailable.");
+    errorResponse(500, "Configuration storage is unavailable.");
     return;
   }
-  String canonical;
-  serializeJson(json, canonical);
-  if (canonical.length() > maxBodyBytes) {
-    errorResponse(400, "The schedule is too large to store.");
+  String config;
+  serializeJson(json, config);
+  // TODO: Preserve the previous file if power fails during a configuration write.
+  File file = configFilesystem.open("/config.json", "w");
+  if (!file || file.print(config) != config.length()) {
+    errorResponse(500, "Could not save configuration.");
     return;
   }
-  if (preferences.putString("schedule", canonical) != canonical.length()) {
-    errorResponse(500, "Could not persist schedule.");
-    return;
-  }
-  savedSchedule = canonical;
+  file.close();
+  savedConfig = config;
+  savedSchedule = schedule;
   simulator = candidate;
-  setTimezone(json.as<JsonVariantConst>());
-  StaticJsonDocument<128> result;
+  configTzTime(json["timezone"].as<const char*>(), "pool.ntp.org", "time.nist.gov");
+  StaticJsonDocument<64> result;
   result["ok"] = true;
-  result["version"] = json["version"].as<int>();
   respond(200, result);
+}
+
+void getConfiguration() {
+  if (savedConfig.isEmpty()) {
+    errorResponse(404, "Import the existing configuration first.");
+    return;
+  }
+  server.send(200, "application/json", savedConfig);
 }
 
 void getSchedule() {
@@ -116,6 +133,7 @@ void getSchedule() {
 void getStatus() {
   DynamicJsonDocument result(4096);
   simulator.status(result.to<JsonObject>(), nowMillis());
+  result["online"] = true;
   time_t raw = time(nullptr);
   if (raw >= 1577836800) {
     struct tm local;
@@ -177,33 +195,58 @@ void startPortal() {
 }
 
 void configureRoutes() {
-  server.on("/schedule", HTTP_PUT, putSchedule);
   server.on("/schedule", HTTP_GET, getSchedule);
   server.on("/status", HTTP_GET, getStatus);
   server.on("/run", HTTP_POST, run);
   server.on("/stop", HTTP_POST, [] { action(false); });
   server.on("/skip", HTTP_POST, [] { action(true); });
-  server.onNotFound([] { errorResponse(404, "Not found."); });
+  server.on("/api/config", HTTP_GET, getConfiguration);
+  server.on("/api/config", HTTP_PUT, putConfiguration);
+  server.on("/api/status", HTTP_GET, getStatus);
+  server.on("/api/run", HTTP_POST, run);
+  server.on("/api/stop", HTTP_POST, [] { action(false); });
+  server.on("/api/skip", HTTP_POST, [] { action(true); });
+  server.onNotFound([] {
+    String path = server.uri() == "/" ? "/index.html" : server.uri();
+    String type = path.endsWith(".html") ? "text/html" :
+                  path.endsWith(".css") ? "text/css" :
+                  path.endsWith(".js") ? "application/javascript" :
+                  path.endsWith(".png") ? "image/png" : "text/plain";
+    // TODO: Negotiate an alternative for clients that do not accept gzip.
+    path += ".gz";
+    if (server.method() != HTTP_GET || !websiteReady || !LittleFS.exists(path)) {
+      errorResponse(404, "Not found.");
+      return;
+    }
+    File file = LittleFS.open(path, "r");
+    server.streamFile(file, type);
+    file.close();
+  });
 }
 
-void loadSchedule() {
-  storageReady = preferences.begin("irrigation", false);
+void loadConfiguration() {
+  // TODO: Distinguish an unformatted partition from a damaged configuration filesystem.
+  storageReady = configFilesystem.begin(true, "/config", 10, "config");
   if (!storageReady) {
-    Serial.println("ERROR: Schedule storage is unavailable.");
+    Serial.println("ERROR: Configuration storage is unavailable.");
     return;
   }
-  if (!preferences.isKey("schedule")) return;
-  String stored = preferences.getString("schedule", "");
-  if (stored.isEmpty()) return;
+  if (!configFilesystem.exists("/config.json")) {
+    Serial.println("Import the existing configuration using tools/import_configuration.py.");
+    return;
+  }
+  File file = configFilesystem.open("/config.json", "r");
+  String stored = file.readString();
+  file.close();
   DynamicJsonDocument json(jsonCapacity);
-  std::string error;
-  if (stored.length() > maxBodyBytes || deserializeJson(json, stored) ||
-      !simulator.setSchedule(json.as<JsonVariantConst>(), error)) {
-    Serial.println("ERROR: Stored schedule is invalid; upload a valid schedule.");
+  String schedule;
+  if (deserializeJson(json, stored) || !applyConfiguration(json.as<JsonVariantConst>(), simulator, schedule)) {
+    Serial.println("ERROR: Stored configuration could not be loaded.");
     return;
   }
-  savedSchedule = stored;
-  setTimezone(json.as<JsonVariantConst>());
+  savedConfig = stored;
+  savedSchedule = schedule;
+  configTzTime(json["timezone"].as<const char*>(), "pool.ntp.org", "time.nist.gov");
 }
 }
 
@@ -213,7 +256,9 @@ void setup() {
   pinMode(indicatorPin, OUTPUT);
   digitalWrite(indicatorPin, LOW);
   Serial.println("\nIrrigation firmware: SIMULATION ONLY; relay outputs are disabled.");
-  loadSchedule();
+  websiteReady = LittleFS.begin(false, "/website", 10, "spiffs");
+  if (!websiteReady) Serial.println("ERROR: Website storage is unavailable; upload the website filesystem.");
+  loadConfiguration();
   configureRoutes();
   wifiManager.setDebugOutput(false);
   wifiManager.setConfigPortalBlocking(false);

@@ -64,6 +64,7 @@ main { padding-top: 26px; }
 .stat-card > div { min-width: 0; }
 .stat-detail { font-size: 12px; margin-top: 5px; overflow-wrap: anywhere; }
 .active-zone-content { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; }
+#active-zone { overflow-wrap: anywhere; }
 .active-zone-actions { display: grid; width: max-content; justify-self: end; gap: 6px; }
 .active-zone-actions .button { width: 100%; }
 .timer-readings { display: grid; flex: 1; gap: 8px; min-width: 0; }
@@ -97,7 +98,7 @@ main { padding-top: 26px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .larger-heading { font-size: 18px; }
 .schedule-list { display: grid; gap: 10px; }
-.schedule-row { display: flex; align-items: center; gap: 12px; border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+.schedule-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "icon heading heading" "icon info actions"; align-items: center; gap: 4px 12px; border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
 .schedule-row:hover { border-color: #b7d9f6; background: #fafdff; }
 .schedule-row.is-running { border-color: #168ce8; animation: schedule-pulse 1.8s ease-in-out infinite; }
 @keyframes schedule-pulse {
@@ -107,13 +108,22 @@ main { padding-top: 26px; }
 @media (prefers-reduced-motion: reduce) {
     .schedule-row.is-running { animation: none; }
 }
-.schedule-info { flex: 1; min-width: 0; }
-.schedule-info h3 { overflow-wrap: anywhere; }
+.schedule-row > .stat-icon { grid-area: icon; }
+.schedule-heading { grid-area: heading; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.schedule-heading h3 { min-width: 0; overflow-wrap: anywhere; }
+.schedule-heading .switch { margin: 0; }
+.schedule-info { grid-area: info; min-width: 0; }
 .schedule-details { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 11px; margin-top: 5px; }
 .schedule-details span { display: inline-flex; align-items: center; gap: 4px; }
 .schedule-details svg { width: 13px; height: 13px; }
-.schedule-actions { display: flex; align-items: center; gap: 4px; }
+.schedule-actions { grid-area: actions; display: flex; align-items: center; gap: 4px; }
 .schedule-actions .icon-button { border: 0; background: transparent; width: 30px; height: 30px; }
+.schedule-actions [data-run-schedule] { color: #16834f; }
+.schedule-row.is-running [data-run-schedule] { color: #8b1e3f; }
+.schedule-actions [data-edit-schedule] { color: #d97706; }
+.schedule-actions [data-duplicate-schedule] { color: #8b5cf6; }
+.schedule-actions [data-delete-schedule] { color: var(--danger); }
+.schedule-actions .icon-button:hover { filter: brightness(.9); }
 .switch { appearance: none; width: 36px; height: 21px; border-radius: 15px; background: #d8e2ec; position: relative; cursor: pointer; margin: 0 0 0 5px; flex-shrink: 0; }
 .switch::after { content: ""; position: absolute; width: 17px; height: 17px; top: 2px; left: 2px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0002; transition: transform .15s; }
 .switch:checked { background: var(--gradient); }
@@ -131,8 +141,11 @@ main { padding-top: 26px; }
 .zone-card.active .stat-icon { background: var(--gradient); color: white; }
 .zone-state { background: var(--secondary); border-radius: 9px; font-size: 12px; display: flex; justify-content: space-between; padding: 9px; margin-bottom: 14px; color: #416c90; }
 .duration-label { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; gap: 8px; }
-.duration-label output { color: var(--text); }
-input[type="range"] { width: 100%; margin: 12px 0 16px; }
+.duration-stepper { display: grid; grid-template-columns: 32px minmax(0, 1fr) 32px; align-items: center; gap: 4px; margin: 8px 0 16px; }
+.duration-stepper .icon-button { width: 32px; }
+.duration-stepper input[type="number"] { width: 100%; padding: 8px 2px; text-align: center; font-size: 16px; font-variant-numeric: tabular-nums; appearance: textfield; }
+.duration-stepper input::-webkit-inner-spin-button, .duration-stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.duration-stepper:disabled { opacity: .5; }
 .zone-buttons { display: flex; gap: 8px; }
 .zone-buttons .button { flex: 1; font-size: 12px; padding: 10px; }
 .announcement { font-size: 12px; margin-top: 16px; min-height: 18px; }
@@ -171,8 +184,6 @@ legend { font-size: 13px; margin-bottom: 8px; }
 .zone-count-setting p { font-size: 12px; margin-top: 5px; }
 #zone-count { font-size: 17px; font-weight: 600; width: 70px; text-align: center; }
 .zone-count-setting .button-group { flex-wrap: nowrap; }
-.polling-alert-settings { margin-top: 22px; }
-.polling-alert-settings p { margin: 6px 0 10px; font-size: 12px; }
 .run-order-section { margin-top: 22px; }
 .run-order-section > p { font-size: 12px; margin-top: 6px; }
 .run-order-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
@@ -200,13 +211,12 @@ legend { font-size: 13px; margin-bottom: 8px; }
     .system-controls { align-items: flex-start; flex-direction: column; }
     .stat-card small { display: inline; }
     .schedule-options { grid-template-columns: 1fr; }
-    .schedule-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .schedule-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "heading" "info" "actions"; gap: 8px; }
     .schedule-row > .stat-icon { display: none; }
     .schedule-info { width: 100%; }
     .schedule-details { flex-wrap: nowrap; gap: 10px; white-space: nowrap; }
     .schedule-zone-order { text-align: left; }
     .schedule-actions { justify-content: center; width: 100%; margin: 0; gap: 12px; }
-    .schedule-actions .switch { margin-left: 0; }
 }
 @media (max-width: 480px) {
     .container { padding-inline: 16px; }
@@ -214,7 +224,10 @@ legend { font-size: 13px; margin-bottom: 8px; }
     .brand { gap: 8px; }
     .connection { font-size: 10px; padding: 7px; gap: 5px; }
     .header-actions { gap: 6px; }
-    .zone-grid, .schedule-zone-grid { grid-template-columns: 1fr; }
+    .zone-grid, .schedule-zone-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .zone-card { padding: 10px; }
+    .zone-card-heading { gap: 6px; }
+    .zone-card-heading .stat-icon { display: none; }
     .stat-card { padding: 13px 10px; }
     .stat-icon { width: 32px; height: 32px; border-radius: 9px; }
     .stat-card strong { font-size: 20px; }
@@ -222,6 +235,7 @@ legend { font-size: 13px; margin-bottom: 8px; }
     .schedule-details { gap: 7px; }
     .panel { padding: 16px; }
     dialog { padding: 18px; }
+    #schedule-dialog { width: calc(100% - 16px); max-width: calc(100% - 16px); padding: 14px; }
     .zone-count-setting { flex-wrap: wrap; }
     .settings-row { gap: 6px; padding: 8px; flex-wrap: wrap; }
     .settings-row input { flex: 1; }
